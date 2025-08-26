@@ -1,61 +1,54 @@
 import streamlit as st
-import pandas as pd
-import datetime
-import os
 from streamlit_webrtc import webrtc_streamer, VideoTransformerBase
-import cv2
+from pyzbar.pyzbar import decode
+from PIL import Image
+import pandas as pd
+import io
+import datetime
 
+# File CSV per salvare i check-in
 CSV_FILE = "checkin.csv"
 
-# Se il CSV non esiste, crealo
-if not os.path.exists(CSV_FILE):
-    df = pd.DataFrame(columns=["ID", "Nome", "Email", "Check-in time"])
-    df.to_csv(CSV_FILE, index=False)
+# Carica CSV esistente o crea nuovo
+try:
+    df = pd.read_csv(CSV_FILE)
+except FileNotFoundError:
+    df = pd.DataFrame(columns=["ID", "Nome", "Email", "Timestamp"])
 
-st.title("🎟️ Salsa Congress Check-in")
+st.title("Check-in Congresso Salsa 🎶")
 
-# Carica dati già salvati
-df = pd.read_csv(CSV_FILE)
-st.subheader("📋 Lista check-in")
-st.dataframe(df)
+st.write("Inquadra il QR code del partecipante con la fotocamera del tuo telefono")
 
-# Classe per lo scanner QR
-class QRCodeScanner(VideoTransformerBase):
-    def __init__(self):
-        self.detector = cv2.QRCodeDetector()
-
+# Trasformatore video per leggere QR
+class QRTransformer(VideoTransformerBase):
     def transform(self, frame):
-        img = frame.to_ndarray(format="bgr24")
-        data, bbox, _ = self.detector.detectAndDecode(img)
-        if data:
-            # Parse del QR con ID, Nome, Email
+        img = frame.to_image()  # Converti frame in PIL Image
+        decoded_objs = decode(img)
+        for obj in decoded_objs:
+            data = obj.data.decode("utf-8")
+            # Parse dati QR
+            lines = [line.strip() for line in data.split("\n") if line.strip()]
             info = {}
-            for line in data.splitlines():
-                if ':' in line:
-                    key, value = line.split(':', 1)
+            for line in lines:
+                if ":" in line:
+                    key, value = line.split(":", 1)
                     info[key.strip()] = value.strip()
+            # Aggiungi al DataFrame se ID non presente
+            if info.get("ID") and info["ID"] not in df["ID"].values:
+                df.loc[len(df)] = [
+                    info.get("ID", ""),
+                    info.get("Nome", ""),
+                    info.get("Email", ""),
+                    datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+                ]
+                df.to_csv(CSV_FILE, index=False)
+        return frame
 
-            if "ID" in info:
-                id_val = info.get("ID", "")
-                nome_val = info.get("Nome", "")
-                email_val = info.get("Email", "")
-                now = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+webrtc_streamer(
+    key="qr-scanner",
+    video_transformer_factory=QRTransformer,
+    media_stream_constraints={"video": True, "audio": False}
+)
 
-                if id_val not in df["ID"].values:
-                    new_entry = {"ID": id_val, "Nome": nome_val, "Email": email_val, "Check-in time": now}
-                    df.loc[len(df)] = new_entry
-                    df.to_csv(CSV_FILE, index=False)
-                    st.success(f"✅ Check-in registrato: {id_val} - {nome_val}")
-                else:
-                    st.warning(f"⚠️ {id_val} già registrato!")
-
-            # Disegna contorno del QR
-            if bbox is not None:
-                pts = bbox.astype(int).reshape(-1, 2)
-                for j in range(len(pts)):
-                    cv2.line(img, tuple(pts[j]), tuple(pts[(j + 1) % len(pts)]), (0, 255, 0), 2)
-
-        return img
-
-# Avvia lo streamer webcam via browser (anche su telefono)
-webrtc_streamer(key="qr-checkin", video_transformer_factory=QRCodeScanner)
+st.subheader("Partecipanti già check-in")
+st.dataframe(df)
